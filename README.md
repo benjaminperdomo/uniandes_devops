@@ -16,6 +16,8 @@ Está construida con Python, Flask, Flask-SQLAlchemy, Flask-RESTful, Flask-Marsh
 │   ├── models.py           # Modelos de base de datos
 │   └── resources/          # Recursos de Flask-RESTful (endpoints)
 ├── tests/                  # Pruebas con pytest
+├── load_tests/             # Pruebas de carga con Locust (entrega 4)
+├── postman/                # Colección y environment de Postman
 ├── Dockerfile              # Imagen de la aplicación (etapas base, test y runtime)
 ├── buildspec.yml           # Build de AWS CodeBuild (pruebas en la imagen y publicación en ECR)
 ├── taskdef.json            # Definición de la tarea de Amazon ECS (AWS Fargate)
@@ -201,6 +203,10 @@ Las pruebas usan una base de datos SQLite en memoria, por lo que no requieren Po
 pytest
 ```
 
+## Pruebas de carga (Locust)
+
+La carpeta [load_tests/](load_tests) contiene los escenarios de carga normal, estrés y errores que se ejecutaron contra el ambiente de AWS Fargate el 27 de noviembre de 2026 para analizar la aplicación en New Relic. Las instrucciones de instalación y ejecución y los resultados de cada corrida están en [load_tests/README.md](load_tests/README.md).
+
 ## Integración continua (AWS CodeBuild y contenedores)
 
 Cada commit en `main` dispara un pipeline de AWS CodePipeline que ejecuta AWS CodeBuild con el archivo [buildspec.yml](buildspec.yml):
@@ -251,10 +257,23 @@ El agente se configura solo con variables de entorno:
 | `NEW_RELIC_LOG`, `NEW_RELIC_LOG_LEVEL` | [Dockerfile](Dockerfile) | `stdout`, `info`: el log del agente sale con el de la aplicación |
 | `NEW_RELIC_DISTRIBUTED_TRACING_ENABLED` | [Dockerfile](Dockerfile) | `true` |
 
-Al levantar el ambiente local, el log del agente muestra la conexión con New Relic y, uno o dos minutos después de recibir peticiones, la aplicación `blacklist-api-dev` aparece en **APM & Services**. También se puede verificar con NRQL:
+El agente se registra en New Relic cuando la aplicación recibe su primera petición. Después de enviar una (por ejemplo, `curl http://localhost:8000/health`), el log muestra la línea `Reporting to` con `blacklist-api-dev`:
+
+```bash
+docker compose logs app | grep "Reporting to"
+```
+
+Uno o dos minutos después, la aplicación `blacklist-api-dev` aparece en **APM & Services**. También se puede verificar con NRQL:
 
 ```sql
 SELECT count(*) FROM Transaction WHERE appName = 'blacklist-api-dev' FACET name SINCE 30 minutes ago
 ```
 
 En AWS Fargate el pipeline `blacklist-cd-pipeline` despliega la misma imagen; la tarea lee la license key de Parameter Store (el rol `blacklist-ecs-task-execution-role` tiene permiso `ssm:GetParameters` sobre ese parámetro) y reporta como `blacklist-api-prod`.
+
+En la cuenta de New Relic también están configurados, para `blacklist-api-prod`:
+
+- **Apdex:** umbral T de 0,5 s.
+- **Alertas:** política `blacklist-api-prod` con tres condiciones NRQL (Apdex bajo, tasa de errores alta y tiempo de respuesta alto) y el workflow `blacklist-api-prod - correo al grupo`, que envía un correo a los integrantes cuando un incidente se abre, se reconoce o se cierra.
+- **Dashboard:** `blacklist-api-prod - Monitoreo`, con tiempo de respuesta, base de datos, Apdex, throughput y errores.
+- **Synthetics:** el monitor `blacklist-api-prod /health` verifica `/health` cada 15 minutos desde dos ubicaciones.

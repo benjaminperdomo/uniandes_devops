@@ -1,11 +1,33 @@
 # Pruebas de carga — entrega 4
 
-Preparadas el 27 de noviembre de 2026. **No ejecutadas contra la API.**
-Se revisó el checkout local c7cd1bc y los endpoints de `main` en
-https://github.com/benjaminperdomo/uniandes_devops. La copia local es anterior
-a la integración de New Relic; no se hizo pull ni se reemplazó código de la aplicación.
+Pruebas de carga con Locust contra la API desplegada en AWS Fargate, a través del
+balanceador `http://blacklist-alb-252943503.us-east-2.elb.amazonaws.com`. Sirven
+para generar tráfico y analizar en New Relic (`blacklist-api-prod`) el tiempo de
+respuesta, la base de datos, el Apdex, los errores y las alertas.
 
-## Escenarios propuestos
+## Resultados (27 de noviembre de 2026)
+
+Las tres corridas se ejecutaron el 27/11/2026 (hora de Colombia, UTC−5):
+
+| Corrida | Ventana | Solicitudes | Fallos | Media | p95 |
+|---|---|---:|---:|---:|---:|
+| normal | 12:22:24 – 12:30:25 | 959 | 0 | 125,29 ms | 150 ms |
+| stress | 12:35:41 – 12:50:42 | 22.501 | 0 | 129,73 ms | 180 ms |
+| errors | 12:53:27 – 13:02:28 | 2.143 | 827 intencionales | 117,77 ms | 130 ms |
+
+- **Estrés:** llegó a 100 usuarios concurrentes y unas 47 solicitudes por segundo
+  sin fallos ni saturación sostenida. No se determinó la capacidad máxima.
+- **Errores:** los 827 fallos son los esperados: 492 respuestas 400 (JSON inválido)
+  y 335 respuestas 401 (sin token). No hubo fallos inesperados.
+- **Tiempos:** Locust mide desde el cliente, así que incluye la red. En New Relic,
+  el tiempo medido en el servidor fue de unos 8 ms en promedio.
+- **New Relic:** los 401 se registran como error (`NoAuthorizationError`); los 400
+  no, porque la aplicación los devuelve como respuesta normal. La condición
+  *Tasa de errores alta* se activó a las 13:00 (advertencia) y a las 13:02 (crítico),
+  y se cerró sola a las 13:08.
+- Un intento previo con un token mal formado (12:32) se excluyó de los resultados.
+
+## Escenarios
 
 | Escenario | Duración | Usuarios concurrentes por etapa |
 |---|---:|---|
@@ -13,33 +35,24 @@ a la integración de New Relic; no se hizo pull ni se reemplazó código de la a
 | stress | 15 min | 5 (1 min), 10 (2 min), 25 (2 min), 50 (2 min), 100 (6 min), 5 (2 min) |
 | errors | 9 min | 5 (1 min normal), 10 (6 min errores), 5 (2 min recuperación) |
 
-Son valores iniciales para el laboratorio, no una capacidad garantizada ni una
-prueba ya calibrada. Entre tareas hay una pausa aleatoria de 1–3 segundos; usuarios
-concurrentes no equivale a solicitudes por segundo. Las respuestas lentas reducen
-el ritmo efectivo. No se sube de 100 usuarios automáticamente.
+Entre tareas hay una pausa aleatoria de 1–3 segundos; usuarios concurrentes no
+equivale a solicitudes por segundo. Las respuestas lentas reducen el ritmo
+efectivo. No se sube de 100 usuarios automáticamente.
 
-Normal y estrés: 90% de tareas consulta `GET /blacklists/<email>` (BD) y 10%
+Normal y estrés: 90 % de las tareas consulta `GET /blacklists/<email>` (BD) y 10 %
 consulta `/health`. Cada usuario crea al iniciar una fila sintética mediante
-`POST /blacklists`, y comprueba luego su contenido. Las escrituras de preparación
+`POST /blacklists` y luego comprueba su contenido. Las escrituras de preparación
 quedan identificadas como `SETUP` en las estadísticas; se deben excluir al analizar
 el tramo estable. En una ejecución completa se crean aproximadamente 5, 100 y 10
 filas respectivamente. No hay endpoint DELETE: los datos permanecen en la BD y
 se identifican por `blocked_reason = Synthetic Locust entrega4 <run_id>` y
-correos `load-<uuid>@example.com`. No se borran datos automáticamente.
+correos `load-<uuid>@example.com`.
 
-Errores: durante los seis minutos centrales, 30% de tareas envía JSON inválido
-(400), 20% omite el token (401), 40% consulta BD correctamente y 10% consulta salud.
-No se modifica la aplicación, no se apaga RDS y no se provocan excepciones 500.
-Los errores esperados siguen apareciendo como fallos de Locust con prefijo
+Errores: durante los seis minutos centrales, 30 % de las tareas envía JSON inválido
+(400), 20 % omite el token (401), 40 % consulta la BD correctamente y 10 % consulta
+salud. No se modifica la aplicación, no se apaga RDS y no se provocan errores 500.
+Los errores esperados aparecen como fallos de Locust con prefijo
 `INTENTIONAL_HTTP_`; `run.json` separa fallos esperados e inesperados.
-
-**Límite importante de New Relic:** la alerta configurada usa
-`percentage(count(*), WHERE error IS true)`. Un 400/401 esperado no necesariamente
-se registra como error APM. Esta corrida verifica respuestas fallidas y su
-observabilidad, pero NO garantiza incidentes/correos. Para demostrar esa alerta
-hay que confirmar primero qué errores registra el agente o acordar un mecanismo
-controlado de fallo de servidor en un ambiente de pruebas. No se debe cambiar la
-consulta ni atribuir errores 500 a estas solicitudes sin evidencia.
 
 ## Instalación (Python 3.11 o superior)
 
@@ -62,10 +75,9 @@ python run.py stress --host http://blacklist-alb-252943503.us-east-2.elb.amazona
 python run.py errors --host http://blacklist-alb-252943503.us-east-2.elb.amazonaws.com
 ```
 
-Este host proviene del monitor de New Relic revisado; confirmar que siga siendo
-el ambiente acordado antes de la ejecución. No está fijado en el script.
+El host no está fijado en el script; se pasa en cada ejecución.
 
-## Ejecución futura, cuando el grupo confirme disponibilidad
+## Ejecución
 
 En zsh, introducir el JWT sin mostrarlo ni guardarlo en el historial:
 
@@ -76,39 +88,42 @@ printf '\n'
 python run.py normal --host http://blacklist-alb-252943503.us-east-2.elb.amazonaws.com --execute
 ```
 
-Abrir http://127.0.0.1:8089 y pulsar **Start**. El perfil controla usuarios,
-Si no se configuró BLACKLIST_TOKEN, introducir el JWT en el campo protegido
-**Blacklist token** de la interfaz antes de Start. No introducirlo como argumento CLI.
-ritmo de ingreso y final automático. `--execute` abre la interfaz pero NO inicia
-la carga por sí solo. No usar autostart, headless ni workers distribuidos.
+Abrir http://127.0.0.1:8089 y pulsar **Start**. Si no se configuró `BLACKLIST_TOKEN`,
+introducir el JWT en el campo protegido **Blacklist token** de la interfaz antes de
+Start; no pasarlo como argumento de la línea de comandos. El perfil controla los
+usuarios, el ritmo de ingreso y el final automático. `--execute` abre la interfaz
+pero no inicia la carga por sí solo. No usar autostart, headless ni workers
+distribuidos.
+
 Una corrida por lanzamiento. Al terminar, guardar capturas y pulsar Ctrl+C para
 cerrar Locust y generar el HTML. Repetir con `stress` y `errors`, dejando entre
-corridas al menos 5 minutos y esperando recuperación de las métricas/alertas.
+corridas al menos 5 minutos para que se recuperen las métricas y las alertas.
 Al finalizar todas: `unset BLACKLIST_TOKEN`.
 
-Ante degradación que afecte a compañeros, detener con **Stop**; Ctrl+C termina
-el proceso. No continuar a estrés si normal falla en autenticación o setup.
-El script detiene la corrida si un request normal devuelve 401/422 o falla la
-creación de su dato de prueba; es un problema de preparación, no capacidad.
+Ante una degradación que afecte a otros usuarios del ambiente, detener con **Stop**;
+Ctrl+C termina el proceso. No continuar a estrés si la corrida normal falla en
+autenticación o preparación. El script detiene la corrida si una petición normal
+devuelve 401/422 o si falla la creación de su dato de prueba: es un problema de
+preparación, no de capacidad.
 
 ## Evidencia y análisis
 
-Resultados: `results/<fechaUTC>-<escenario>/`: CSV de estadísticas, historial,
-fallos, excepciones, `report.html` al cerrar y `run.json` con inicio/fin UTC,
-host, etapas, run_id y contadores. No contiene el JWT ni cuerpos de respuesta.
+Resultados: `results/<fechaUTC>-<escenario>/` (ignorada por Git): CSV de
+estadísticas, historial, fallos, excepciones, `report.html` al cerrar y `run.json`
+con inicio/fin UTC, host, etapas, run_id y contadores. No contiene el JWT ni
+cuerpos de respuesta.
 
 Para cada corrida:
-1. Antes de Start: captura del escenario y host, sin token visible.
-2. En el tramo estable/máxima carga: capturas **Statistics**, **Charts** y
-   **Failures** de Locust mostrando usuarios, RPS, p95/p99 y tasa de fallos.
-3. Al finalizar: estadísticas y archivos exportados antes de cerrar.
-4. En New Relic, seleccionar exactamente el inicio/fin UTC de `run.json`:
-   resumen APM, Transactions, Databases, Apdex, Errors y dashboard.
-5. Si aparece un incidente, capturar condición, umbral, hora de apertura/cierre
-   y correo recibido. Si no aparece, reportarlo; no asumir que se generó.
 
-Las marcas C09–C30 deben ajustarse al borrador del documento cuando esté disponible.
-El correo d.jojoas@uniandes.edu.co estaba pendiente de verificación en la revisión.
+1. Antes de Start: captura del escenario y el host, sin token visible.
+2. En el tramo estable o de máxima carga: capturas **Statistics**, **Charts** y
+   **Failures** de Locust con usuarios, RPS, p95/p99 y tasa de fallos.
+3. Al finalizar: estadísticas y archivos exportados antes de cerrar.
+4. En New Relic, seleccionar el inicio y el fin UTC de `run.json` (la interfaz
+   muestra las horas en UTC): resumen de APM, Transactions, Databases, Apdex,
+   Errors y dashboard.
+5. Si se abre un incidente, capturar la condición, el umbral, la hora de apertura
+   y cierre y el correo recibido.
 
 ## Validación offline (no hace llamadas HTTP)
 
